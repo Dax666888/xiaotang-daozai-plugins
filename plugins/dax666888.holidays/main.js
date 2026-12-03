@@ -275,7 +275,7 @@ function scheduleCard(place, height, featured, upcoming, today) {
     }
 }
 
-function countdownCard(place, height, featured, current, festival, nextWork, today) {
+function countdownCard(place, height, featured, current, festival, nextWork, today, keyColor) {
     place("surface", card(COUNTDOWN_WIDTH, height, COUNTDOWN_CARD), 33, 300, 11);
     const holiday = current || featured;
     const target = holiday || festival;
@@ -291,7 +291,7 @@ function countdownCard(place, height, featured, current, festival, nextWork, tod
         const mainSize = days > 999 ? 23 : 36;
         place("value", [
             text(caption, 14, 55, 10.5, { fill: "$muted", max_width: 112 }),
-            text(daysLabel(days), 14, 92, mainSize, { fill: KEY_COUNTDOWN_ACCENT, weight: 700, max_width: 111 }),
+            text(daysLabel(days), 14, 92, mainSize, { fill: keyColor, weight: 700, max_width: 111 }),
         ], 162, 305, 11);
     }
 
@@ -325,7 +325,7 @@ function countdownCard(place, height, featured, current, festival, nextWork, tod
     }
 }
 
-function holidayPage(today, featured, current, upcoming, festival, makeupToday, nextWork, appear, staggered) {
+function holidayPage(today, featured, current, upcoming, festival, makeupToday, nextWork, keyColor, appear, staggered) {
     const separateFestival = Boolean(festival && (featured || current));
     const scheduleHeight = upcoming.length ? SCHEDULE_LIST_TOP + upcoming.length * SCHEDULE_ROW_HEIGHT + 10 : 127;
     const height = Math.max(scheduleHeight, separateFestival ? 182 : 127,
@@ -358,7 +358,7 @@ function holidayPage(today, featured, current, upcoming, festival, makeupToday, 
     const left = (id, group, delay, duration, rise) => layer("schedule-" + id, group, 0, top, delay, duration, rise);
     const right = (id, group, delay, duration, rise) => layer("countdown-" + id, group, COUNTDOWN_LEFT, top, delay, duration, rise);
     scheduleCard(left, height, featured, upcoming, today);
-    countdownCard(right, height, featured, current, festival, nextWork, today);
+    countdownCard(right, height, featured, current, festival, nextWork, today, keyColor);
 
     const canvas = { height: top + height, nodes };
     if (appear) canvas.appear = true;
@@ -388,11 +388,12 @@ function refresh({ today, tz, data, settings, supports_canvas_appearance, suppor
         if (date && (!nextWork || date < nextWork.date)) nextWork = { name: item.name, date };
     }
     const festival = nextFestival(today, JSON.parse(settings.festivals || "[]"));
+    const keyColor = settings.red_countdown === "false" ? COUNTDOWN_ACCENT : KEY_COUNTDOWN_ACCENT;
     const appear = supports_canvas_appearance;
     const staggered = appear && supports_canvas_staggered_entrance;
 
     return {
-        canvas: holidayPage(today, featured, current, upcoming.slice(0, 3), festival, makeupToday, nextWork, appear, staggered),
+        canvas: holidayPage(today, featured, current, upcoming.slice(0, 3), festival, makeupToday, nextWork, keyColor, appear, staggered),
         marker: current ? current.name + "放假" : makeupToday ? "调休上班" : "",
         next_refresh_at: localMidnight(addDays(today, 1), tz),
     };

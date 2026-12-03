@@ -20,6 +20,12 @@
   "permissions": {},
   "settings": [
     {
+      "key": "red_countdown",
+      "label": "红色重点倒计时",
+      "type": "switch",
+      "default": "true"
+    },
+    {
       "key": "festivals",
       "label": "关注节日",
       "type": "list",
