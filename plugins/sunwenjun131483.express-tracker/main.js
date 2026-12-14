@@ -61,22 +61,55 @@ function isBlank(raw) {
 }
 
 // 解析快递100 返回：{ message, nu, ischeck, com, status, state, data:[{time,context,ftime}] }
+// 区分两类结果：
+//   transient（暂时失败）：来源未就绪、JSON 解析失败、业务状态非 200（限流/暂时错误），
+//     或返回的承运商/运单号与请求不符；此时保留上次缓存，不采纳本次轨迹。
+//   notFound（确实查无结果）：业务状态 200 但无可用明细，或明细为“查无结果”占位。
 function parseParcel(source, com, nu) {
     if (!source || source.status !== "ready") {
-        return { offline: true };
+        return { transient: true };
     }
     let obj;
     try {
         obj = JSON.parse(source.text);
     } catch {
-        return { offline: true, broken: true };
+        return { transient: true, broken: true };
     }
-    if (!obj || obj.status !== "200" || !Array.isArray(obj.data) || obj.data.length === 0) {
-        return { offline: false, notFound: true };
+    if (!obj || typeof obj !== "object") {
+        return { transient: true };
+    }
+
+    // 业务状态非 200 视为暂时失败，保留上次轨迹；状态 200 才继续判断是否查无结果。
+    if (String(obj.status) !== "200") {
+        return { transient: true, state: "" };
+    }
+
+    // 接口返回的承运商/运单号须与请求相符，否则不采纳本次轨迹。
+    const resCom = String(obj.com == null ? "" : obj.com);
+    const resNu = String(obj.nu == null ? "" : obj.nu).trim();
+    if ((resCom && resCom !== com) || (resNu && resNu !== nu)) {
+        return { transient: true, mismatch: true };
+    }
+
+    const nodesRaw = Array.isArray(obj.data) ? obj.data : [];
+    const state = String(obj.state == null ? "" : obj.state);
+
+    // 状态 200 但无明细，判定为确实查无结果。
+    if (nodesRaw.length === 0) {
+        return {
+            transient: false,
+            notFound: true,
+            state,
+            label: "暂无信息",
+            color: "$muted",
+            context: "暂无物流信息",
+            time: "",
+            nodes: []
+        };
     }
 
     // 轨迹节点按最新在前，最多保留 3 条用于卡片展开。
-    const nodes = obj.data.slice(0, 3).map(function (n) {
+    const nodes = nodesRaw.slice(0, 3).map(function (n) {
         return {
             context: visible(n.context || "", 60),
             time: visible(n.time || n.ftime || "", 19)
@@ -85,7 +118,6 @@ function parseParcel(source, com, nu) {
     const latest = nodes[0] || {};
     const context = latest.context || "";
     const time = latest.time || "";
-    const state = String(obj.state == null ? "" : obj.state);
     const meta = STATE_META[state] || { label: "状态未知", color: "$muted" };
 
     // 接口返回“查无结果”等占位明细时，按暂无物流信息处理，不套用真实状态徽标。
@@ -93,7 +125,7 @@ function parseParcel(source, com, nu) {
 
     if (notFound) {
         return {
-            offline: false,
+            transient: false,
             notFound: true,
             state,
             label: "暂无信息",
@@ -105,7 +137,7 @@ function parseParcel(source, com, nu) {
     }
 
     return {
-        offline: false,
+        transient: false,
         notFound,
         state,
         label: meta.label,
@@ -151,9 +183,9 @@ function buildParcels(settings, sources, storage) {
         const parsed = parseParcel(sources && sources[`p${slot}`], com, nu);
         const prev = cached[slot] || {};
 
-        if (parsed.offline) {
-            // 本轮离线或未授权：保留上次缓存的展示内容，并标记为旧数据。
-            if (prev.nu === nu && prev.context) {
+        if (parsed.transient) {
+            // 暂时失败（离线/限流/暂时错误/单号不符）：保留上次缓存，且缓存须承运商＋运单号均相符。
+            if (prev.com === com && prev.nu === nu && prev.context) {
                 parcels.push({
                     slot, com, nu, note: cleanText(note).join(""),
                     invalid: false, stale: true,
