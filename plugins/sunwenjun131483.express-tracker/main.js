@@ -108,14 +108,22 @@ function parseParcel(source, com, nu) {
         };
     }
 
-    // 轨迹节点按最新在前，最多保留 3 条用于卡片展开。
-    const nodes = nodesRaw.slice(0, 3).map(function (n) {
-        return {
-            context: visible(n.context || "", 60),
-            time: visible(n.time || n.ftime || "", 19)
-        };
-    });
-    const latest = nodes[0] || {};
+    // 跳过 null / 结构异常 / 无明细的坏条目，保留仍有效的轨迹；最多展开 3 条。
+    const nodes = [];
+    for (const n of nodesRaw) {
+        if (!n || typeof n !== "object") continue;
+        const context = visible(n.context || "", 60);
+        if (!context) continue;
+        nodes.push({ context, time: visible(n.time || n.ftime || "", 19) });
+        if (nodes.length === 3) break;
+    }
+
+    // 明细全为坏条目：按暂时失败处理，不清掉已有结果，保留上次缓存。
+    if (nodes.length === 0) {
+        return { transient: true, malformed: true, state };
+    }
+
+    const latest = nodes[0];
     const context = latest.context || "";
     const time = latest.time || "";
     const meta = STATE_META[state] || { label: "状态未知", color: "$muted" };
