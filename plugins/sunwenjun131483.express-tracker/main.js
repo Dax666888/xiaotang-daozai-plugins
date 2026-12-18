@@ -87,11 +87,12 @@ function parseParcel(source, com, nu) {
     // 接口返回的承运商/运单号须与请求相符，否则不采纳本次轨迹。
     const resCom = String(obj.com == null ? "" : obj.com);
     const resNu = String(obj.nu == null ? "" : obj.nu).trim();
-    if ((resCom && resCom !== com) || (resNu && resNu !== nu)) {
+    if (resCom !== com || resNu !== nu) {
         return { transient: true, mismatch: true };
     }
 
-    const nodesRaw = Array.isArray(obj.data) ? obj.data : [];
+    if (!Array.isArray(obj.data)) return { transient: true, malformed: true };
+    const nodesRaw = obj.data;
     const state = String(obj.state == null ? "" : obj.state);
 
     // 状态 200 但无明细，判定为确实查无结果。
@@ -111,8 +112,8 @@ function parseParcel(source, com, nu) {
     // 跳过 null / 结构异常 / 无明细的坏条目，保留仍有效的轨迹；最多展开 3 条。
     const nodes = [];
     for (const n of nodesRaw) {
-        if (!n || typeof n !== "object") continue;
-        const context = visible(n.context || "", 60);
+        if (typeof n?.context !== "string") continue;
+        const context = visible(n.context, 60);
         if (!context) continue;
         nodes.push({ context, time: visible(n.time || n.ftime || "", 19) });
         if (nodes.length === 3) break;
@@ -171,7 +172,7 @@ function buildParcels(settings, sources, storage) {
     for (const slot of SLOT_KEYS) {
         const com = String(settings[`com${slot}`] || "yuantong");
         const rawNu = settings[`nu${slot}`];
-        const note = settings[`note${slot}`];
+        const note = isBlank(settings[`note${slot}`]) ? "" : settings[`note${slot}`];
 
         if (isBlank(rawNu)) {
             continue;
@@ -230,7 +231,7 @@ function buildParcels(settings, sources, storage) {
 function saveStorage(parcels) {
     const parcelsStore = {};
     for (const p of parcels) {
-        if (p.invalid) continue;
+        if (p.invalid || p.missing || p.notFound) continue;
         parcelsStore[p.slot] = {
             com: p.com,
             nu: p.nu,
@@ -356,7 +357,7 @@ function summarize(parcels) {
     const active = parcels.filter(p => !p.invalid && !p.missing && !p.notFound);
     if (!active.length) return { state: "idle", label: "快递跟踪", summary: "填写运单号" };
 
-    const signed = active.filter(p => p.state === "3" || p.state === "12").length;
+    const signed = active.filter(p => p.state === "3").length;
     const doing = active.length - signed;
     if (signed === active.length) {
         return { state: "succeeded", label: "快递跟踪", summary: `${signed} 件已签收` };
