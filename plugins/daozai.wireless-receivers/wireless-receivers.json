@@ -1,8 +1,18 @@
 {
   "id": "daozai.wireless-receivers",
   "api_version": 2,
-  "version": "1.5.21",
+  "version": "1.5.22",
   "receivers": [
+    {
+      "vid": "1956",
+      "pid": "3031",
+      "name": "血手幽灵 Bloody R72 Pro Duo 鼠标（Nano 接收器）"
+    },
+    {
+      "vid": "1956",
+      "pid": "3079",
+      "name": "血手幽灵 Bloody R72 Pro Duo 鼠标（座充接收器）"
+    },
     {
       "vid": "0461",
       "pid": "4EC0",
