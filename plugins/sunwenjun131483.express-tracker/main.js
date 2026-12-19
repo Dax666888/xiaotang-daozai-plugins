@@ -60,11 +60,11 @@ function isBlank(raw) {
     return s === "" || s === NU_PLACEHOLDER || s === NOTE_PLACEHOLDER;
 }
 
-// 快递100 对无法识别 / 受保护单号会返回一段合成演示轨迹：固定占位揽收员与电话、
+// 快递100 对无法识别 / 受保护单号会返回一段合成演示轨迹：固定占位电话、
 // 泛化演示营业点、固定五步脚本（揽收 → 离开 → 到达 → 分拣 → 派送）。这类轨迹不能
 // 当作真实物流采纳，否则会把在途包裹误显示成「已签收」。
+// 注意：不按揽收员姓名或单个网点词命中，避免误拦同名的真实揽收。
 const DEMO_PHONE_RE = /000[-\s]0000[-\s]0001/;
-const DEMO_COURIER_RE = /揽收员：小周/;
 const DEMO_VENUE_RE = /【(科技园|张江|体育中心)营业点】/;
 
 function isDemoFallback(nodesRaw) {
@@ -73,8 +73,8 @@ function isDemoFallback(nodesRaw) {
         .map(n => n.context);
     if (!all.length) return false;
     const joined = all.join("\n");
-    // 固定占位揽收员 / 电话：合成演示轨迹的强标记。
-    if (DEMO_PHONE_RE.test(joined) || DEMO_COURIER_RE.test(joined)) return true;
+    // 固定占位电话：合成演示轨迹的强标记。
+    if (DEMO_PHONE_RE.test(joined)) return true;
     // 泛化演示网点 + 固定五步脚本（揽收 → 离开中转 → 到达 → 分拣 → 派送）。
     const script = [
         /揽收/,
@@ -226,6 +226,17 @@ function buildParcels(settings, sources, storage) {
 
         const parsed = parseParcel(sources && sources[`p${slot}`], com, nu);
         const prev = cached[slot] || {};
+
+        if (parsed.demo) {
+            // 确认是占位演示轨迹：旧缓存不可信，直接作废，不显示上次·已签收，也不计入汇总。
+            parcels.push({
+                slot, com, nu, note: cleanText(note).join(""),
+                invalid: false, stale: false, notFound: true,
+                state: parsed.state || "", label: "暂无信息", color: "$muted",
+                context: "暂无有效轨迹", time: "", nodes: []
+            });
+            continue;
+        }
 
         if (parsed.transient) {
             // 暂时失败（离线/限流/暂时错误/单号不符/演示兜底）：保留上次缓存，且缓存须承运商＋运单号均相符。
@@ -388,13 +399,22 @@ function toPinned(parcels) {
     return { canvas: { width: 126, nodes, fit_width: true } };
 }
 
-function summarize(parcels) {
-    const active = parcels.filter(p => !p.invalid && !p.missing && !p.notFound);
-    if (!active.length) return { state: "idle", label: "快递跟踪", summary: "填写运单号" };
+function summarize(parcels, filled) {
+    const fresh = parcels.filter(p => !p.invalid && !p.missing && !p.notFound && !p.stale);
 
-    const signed = active.filter(p => p.state === "3").length;
-    const doing = active.length - signed;
-    if (signed === active.length) {
+    if (!parcels.length) {
+        return { state: "idle", label: "快递跟踪", summary: "填写运单号" };
+    }
+    // 已填单号但本轮暂无有效轨迹（含占位演示、查无结果、暂时失败），不提示填写运单号。
+    if (!fresh.length) {
+        return { state: "idle", label: "快递跟踪", summary: "暂无物流信息" };
+    }
+
+    const signed = fresh.filter(p => p.state === "3").length;
+    // 退签 / 拒签不属于在途，不计入在途数量。
+    const rejected = fresh.filter(p => p.state === "4" || p.state === "14").length;
+    const doing = fresh.length - signed - rejected;
+    if (signed === fresh.length) {
         return { state: "succeeded", label: "快递跟踪", summary: `${signed} 件已签收` };
     }
     return { state: "running", label: "快递跟踪", summary: `${doing} 件在途 · ${signed} 件已签收` };
@@ -418,7 +438,7 @@ function refresh(input) {
     }
 
     const view = { parcels, mode };
-    const status = summarize(parcels);
+    const status = summarize(parcels, filled);
     if (mode === "empty") {
         status.state = "idle";
         status.label = "快递跟踪";
