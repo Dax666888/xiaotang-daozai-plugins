@@ -410,7 +410,7 @@ function summarize(parcels, filled) {
         return { state: "idle", label: "快递跟踪", summary: "暂无物流信息" };
     }
 
-    const signed = fresh.filter(p => p.state === "3").length;
+    const signed = fresh.filter(p => p.state === "3" || p.state === "12").length;
     // 退签 / 拒签不属于在途，不计入在途数量。
     const rejected = fresh.filter(p => p.state === "4" || p.state === "14").length;
     const doing = fresh.length - signed - rejected;
