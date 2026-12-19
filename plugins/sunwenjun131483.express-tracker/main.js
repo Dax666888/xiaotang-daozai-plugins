@@ -227,19 +227,9 @@ function buildParcels(settings, sources, storage) {
         const parsed = parseParcel(sources && sources[`p${slot}`], com, nu);
         const prev = cached[slot] || {};
 
-        if (parsed.demo) {
-            // 确认是占位演示轨迹：旧缓存不可信，直接作废，不显示上次·已签收，也不计入汇总。
-            parcels.push({
-                slot, com, nu, note: cleanText(note).join(""),
-                invalid: false, stale: false, notFound: true,
-                state: parsed.state || "", label: "暂无信息", color: "$muted",
-                context: "暂无有效轨迹", time: "", nodes: []
-            });
-            continue;
-        }
-
         if (parsed.transient) {
-            // 暂时失败（离线/限流/暂时错误/单号不符/演示兜底）：保留上次缓存，且缓存须承运商＋运单号均相符。
+            // 暂时失败（离线/限流/暂时错误/单号不符/演示兜底）：新回包是演示不等于旧记录也是演示，
+            // 承运商＋运单号相符的旧记录保留为「上次」，不计入本轮结果；无相符旧缓存则标记暂不可用。
             if (prev.com === com && prev.nu === nu && prev.context) {
                 parcels.push({
                     slot, com, nu, note: cleanText(note).join(""),
@@ -401,6 +391,9 @@ function toPinned(parcels) {
 
 function summarize(parcels, filled) {
     const fresh = parcels.filter(p => !p.invalid && !p.missing && !p.notFound && !p.stale);
+    // 本轮暂无有效轨迹（查无结果 / 演示占位 / 暂时失败无缓存）的包裹，单独计入「暂不可用」，
+    // 避免全部签收的汇总掩盖掉配置了但没取到的包裹。
+    const unavailable = parcels.filter(p => !p.invalid && (p.missing || p.notFound)).length;
 
     if (!parcels.length) {
         return { state: "idle", label: "快递跟踪", summary: "填写运单号" };
@@ -414,10 +407,17 @@ function summarize(parcels, filled) {
     // 退签 / 拒签不属于在途，不计入在途数量。
     const rejected = fresh.filter(p => p.state === "4" || p.state === "14").length;
     const doing = fresh.length - signed - rejected;
-    if (signed === fresh.length) {
+
+    const parts = [];
+    if (doing > 0) parts.push(`${doing} 件在途`);
+    if (signed > 0) parts.push(`${signed} 件已签收`);
+    if (unavailable > 0) parts.push(`${unavailable} 件暂不可用`);
+    if (parts.length === 0) parts.push(`${doing} 件在途 · ${signed} 件已签收`);
+
+    if (signed === fresh.length && unavailable === 0) {
         return { state: "succeeded", label: "快递跟踪", summary: `${signed} 件已签收` };
     }
-    return { state: "running", label: "快递跟踪", summary: `${doing} 件在途 · ${signed} 件已签收` };
+    return { state: "running", label: "快递跟踪", summary: parts.join(" · ") };
 }
 
 function refresh(input) {
