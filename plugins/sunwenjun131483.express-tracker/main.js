@@ -60,6 +60,36 @@ function isBlank(raw) {
     return s === "" || s === NU_PLACEHOLDER || s === NOTE_PLACEHOLDER;
 }
 
+// 快递100 对无法识别 / 受保护单号会返回一段合成演示轨迹：固定占位揽收员与电话、
+// 泛化演示营业点、固定五步脚本（揽收 → 离开 → 到达 → 分拣 → 派送）。这类轨迹不能
+// 当作真实物流采纳，否则会把在途包裹误显示成「已签收」。
+const DEMO_PHONE_RE = /000[-\s]0000[-\s]0001/;
+const DEMO_COURIER_RE = /揽收员：小周/;
+const DEMO_VENUE_RE = /【(科技园|张江|体育中心)营业点】/;
+
+function isDemoFallback(nodesRaw) {
+    const all = nodesRaw
+        .filter(n => typeof n?.context === "string")
+        .map(n => n.context);
+    if (!all.length) return false;
+    const joined = all.join("\n");
+    // 固定占位揽收员 / 电话：合成演示轨迹的强标记。
+    if (DEMO_PHONE_RE.test(joined) || DEMO_COURIER_RE.test(joined)) return true;
+    // 泛化演示网点 + 固定五步脚本（揽收 → 离开中转 → 到达 → 分拣 → 派送）。
+    const script = [
+        /揽收/,
+        /离开【[\s\S]*】，正发往中转场/,
+        /到达【/,
+        /正在分拣/,
+        /派送/
+    ];
+    if (all.length === 5 && DEMO_VENUE_RE.test(joined) &&
+        all.every((c, i) => script[i].test(c))) {
+        return true;
+    }
+    return false;
+}
+
 // 解析快递100 返回：{ message, nu, ischeck, com, status, state, data:[{time,context,ftime}] }
 // 区分两类结果：
 //   transient（暂时失败）：来源未就绪、JSON 解析失败、业务状态非 200（限流/暂时错误），
@@ -87,12 +117,18 @@ function parseParcel(source, com, nu) {
     // 接口返回的承运商/运单号须与请求相符，否则不采纳本次轨迹。
     const resCom = String(obj.com == null ? "" : obj.com);
     const resNu = String(obj.nu == null ? "" : obj.nu).trim();
-    if ((resCom && resCom !== com) || (resNu && resNu !== nu)) {
+    if (resCom !== com || resNu !== nu) {
         return { transient: true, mismatch: true };
     }
 
-    const nodesRaw = Array.isArray(obj.data) ? obj.data : [];
+    if (!Array.isArray(obj.data)) return { transient: true, malformed: true };
+    const nodesRaw = obj.data;
     const state = String(obj.state == null ? "" : obj.state);
+
+    // 合成演示 / 兜底轨迹：不采纳，按暂时失败保留上一次真实缓存，避免误显示已签收。
+    if (isDemoFallback(nodesRaw)) {
+        return { transient: true, demo: true, state };
+    }
 
     // 状态 200 但无明细，判定为确实查无结果。
     if (nodesRaw.length === 0) {
@@ -111,8 +147,8 @@ function parseParcel(source, com, nu) {
     // 跳过 null / 结构异常 / 无明细的坏条目，保留仍有效的轨迹；最多展开 3 条。
     const nodes = [];
     for (const n of nodesRaw) {
-        if (!n || typeof n !== "object") continue;
-        const context = visible(n.context || "", 60);
+        if (typeof n?.context !== "string") continue;
+        const context = visible(n.context, 60);
         if (!context) continue;
         nodes.push({ context, time: visible(n.time || n.ftime || "", 19) });
         if (nodes.length === 3) break;
@@ -171,7 +207,7 @@ function buildParcels(settings, sources, storage) {
     for (const slot of SLOT_KEYS) {
         const com = String(settings[`com${slot}`] || "yuantong");
         const rawNu = settings[`nu${slot}`];
-        const note = settings[`note${slot}`];
+        const note = isBlank(settings[`note${slot}`]) ? "" : settings[`note${slot}`];
 
         if (isBlank(rawNu)) {
             continue;
@@ -192,7 +228,7 @@ function buildParcels(settings, sources, storage) {
         const prev = cached[slot] || {};
 
         if (parsed.transient) {
-            // 暂时失败（离线/限流/暂时错误/单号不符）：保留上次缓存，且缓存须承运商＋运单号均相符。
+            // 暂时失败（离线/限流/暂时错误/单号不符/演示兜底）：保留上次缓存，且缓存须承运商＋运单号均相符。
             if (prev.com === com && prev.nu === nu && prev.context) {
                 parcels.push({
                     slot, com, nu, note: cleanText(note).join(""),
@@ -230,7 +266,7 @@ function buildParcels(settings, sources, storage) {
 function saveStorage(parcels) {
     const parcelsStore = {};
     for (const p of parcels) {
-        if (p.invalid) continue;
+        if (p.invalid || p.missing || p.notFound) continue;
         parcelsStore[p.slot] = {
             com: p.com,
             nu: p.nu,
@@ -356,7 +392,7 @@ function summarize(parcels) {
     const active = parcels.filter(p => !p.invalid && !p.missing && !p.notFound);
     if (!active.length) return { state: "idle", label: "快递跟踪", summary: "填写运单号" };
 
-    const signed = active.filter(p => p.state === "3" || p.state === "12").length;
+    const signed = active.filter(p => p.state === "3").length;
     const doing = active.length - signed;
     if (signed === active.length) {
         return { state: "succeeded", label: "快递跟踪", summary: `${signed} 件已签收` };
