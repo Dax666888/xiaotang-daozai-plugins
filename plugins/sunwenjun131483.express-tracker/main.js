@@ -60,34 +60,20 @@ function isBlank(raw) {
     return s === "" || s === NU_PLACEHOLDER || s === NOTE_PLACEHOLDER;
 }
 
-// 快递100 对无法识别 / 受保护单号会返回一段合成演示轨迹：固定占位电话、
-// 泛化演示营业点、固定五步脚本（揽收 → 离开 → 到达 → 分拣 → 派送）。这类轨迹不能
-// 当作真实物流采纳，否则会把在途包裹误显示成「已签收」。
-// 注意：不按揽收员姓名或单个网点词命中，避免误拦同名的真实揽收。
-const DEMO_PHONE_RE = /000[-\s]0000[-\s]0001/;
-const DEMO_VENUE_RE = /【(科技园|张江|体育中心)营业点】/;
-
-function isDemoFallback(nodesRaw) {
-    const all = nodesRaw
-        .filter(n => typeof n?.context === "string")
-        .map(n => n.context);
-    if (!all.length) return false;
-    const joined = all.join("\n");
-    // 固定占位电话：合成演示轨迹的强标记。
-    if (DEMO_PHONE_RE.test(joined)) return true;
-    // 泛化演示网点 + 固定五步脚本（揽收 → 离开中转 → 到达 → 分拣 → 派送）。
-    const script = [
-        /揽收/,
-        /离开【[\s\S]*】，正发往中转场/,
-        /到达【/,
-        /正在分拣/,
-        /派送/
+// 识别公开查询返回的演示轨迹。单个地名或快递员姓名不足以判定。
+function isDemo(nodes, cachedSigned = false) {
+    const lines = nodes.map(n => typeof n?.context === "string" ? n.context : "").filter(Boolean);
+    if (lines.some(s => /000[-\s]0000[-\s]0001/.test(s))) return true;
+    // 演示脚本可能按时间正序或倒序返回，正序沿用作者核对的完整中转特征。
+    const sequences = [
+        [/派送|派件/, /分拣/, /到达/, /离开/, /揽收/],
+        [/揽收/, /离开【.*】，正发往中转场/, /到达【/, /正在分拣/, /派送/]
     ];
-    if (all.length === 5 && DEMO_VENUE_RE.test(joined) &&
-        all.every((c, i) => script[i].test(c))) {
-        return true;
-    }
-    return false;
+    // 旧版仅缓存前三条。限定为签收状态与派送轨迹矛盾、网点和三个步骤都吻合。
+    const truncated = cachedSigned && lines.length === 3 && !/签收|已交付/.test(lines[0]);
+    return (lines.length === 5 || truncated)
+        && lines.some(s => /【(科技园|张江|体育中心)营业点】/.test(s))
+        && sequences.some(steps => lines.every((line, i) => steps[i].test(line)));
 }
 
 // 解析快递100 返回：{ message, nu, ischeck, com, status, state, data:[{time,context,ftime}] }
@@ -123,12 +109,8 @@ function parseParcel(source, com, nu) {
 
     if (!Array.isArray(obj.data)) return { transient: true, malformed: true };
     const nodesRaw = obj.data;
+    if (isDemo(nodesRaw)) return { transient: true };
     const state = String(obj.state == null ? "" : obj.state);
-
-    // 合成演示 / 兜底轨迹：不采纳，按暂时失败保留上一次真实缓存，避免误显示已签收。
-    if (isDemoFallback(nodesRaw)) {
-        return { transient: true, demo: true, state };
-    }
 
     // 状态 200 但无明细，判定为确实查无结果。
     if (nodesRaw.length === 0) {
@@ -228,28 +210,16 @@ function buildParcels(settings, sources, storage) {
         const prev = cached[slot] || {};
 
         if (parsed.transient) {
-            // 暂时失败（离线/限流/暂时错误/单号不符/演示兜底）。先按旧缓存自身轨迹判断：
-            // 能确认是演示的旧缓存作废；承运商＋单号相符、确认真实（或证据不足）的旧记录保留为「上次」，
-            // 不计入本轮结果；无相符旧缓存则标记暂不可用。
-            const prevNodes = Array.isArray(prev.nodes) ? prev.nodes : [];
-            const prevDemo = prevNodes.length > 0 && isDemoFallback(prevNodes);
-            const prevMatch = prev.com === com && prev.nu === nu && prev.context;
-
-            if (prevDemo) {
-                parcels.push({
-                    slot, com, nu, note: cleanText(note).join(""),
-                    invalid: false, stale: false, notFound: true,
-                    state: prev.state || "", label: "暂无信息", color: "$muted",
-                    context: "暂无有效轨迹", time: "", nodes: []
-                });
-            } else if (prevMatch) {
+            // 暂时失败（离线/限流/暂时错误/单号不符）：保留上次缓存，且缓存须承运商＋运单号均相符。
+            const history = Array.isArray(prev.nodes) ? prev.nodes : [];
+            if (prev.com === com && prev.nu === nu && prev.context && !isDemo(history, prev.state === "3") && !isDemo([prev])) {
                 parcels.push({
                     slot, com, nu, note: cleanText(note).join(""),
                     invalid: false, stale: true,
                     state: prev.state || "",
                     label: prev.label || "上次状态", color: prev.color || "$muted",
                     context: prev.context, time: prev.time || "",
-                    nodes: prevNodes
+                    nodes: history
                 });
             } else {
                 parcels.push({
@@ -332,9 +302,7 @@ function toCanvas(view) {
     }
 
     const parcels = view.parcels;
-    const ready = parcels.filter(p => !p.missing);
-
-    if (!ready.length) {
+    if (parcels.every(p => p.missing)) {
         nodes.push(
             { text: "物流暂不可用", at: [193, 82], size: 16, align: "center", weight: 700, fill: "$text" },
             { text: "检查网络后点击刷新，或稍后再试", at: [193, 106], size: 11, align: "center", fill: "$muted" }
@@ -343,11 +311,11 @@ function toCanvas(view) {
         return { height: 196, nodes };
     }
 
-    ready.forEach((p, i) => {
+    parcels.forEach((p, i) => {
         const y = LIST_TOP + i * CARD_H;
         const comName = CARRIERS[p.com] || p.com;
         const title = p.note || comName;
-        const badge = p.stale ? "上次" : p.label;
+        const badge = p.stale ? `上次·${p.label}` : p.label;
         const nodes3 = Array.isArray(p.nodes) ? p.nodes : [];
 
         nodes.push({ rect: [0, y, 387, CARD_H - 8], r: 10, fill: "$card" });
@@ -362,6 +330,7 @@ function toCanvas(view) {
 
         // 轨迹节点：最新一条带时间，其余两条小号灰色，最多展开 3 条
         const lineY = [y + 54, y + 71, y + 86];
+        if (!nodes3.length) nodes.push({ text: p.context, at: [12, lineY[0]], size: 10, fill: "$muted", max_width: 340 });
         const shown = Math.min(3, nodes3.length);
         for (let k = 0; k < shown; k++) {
             const n = nodes3[k];
@@ -382,7 +351,7 @@ function toCanvas(view) {
         }
     });
 
-    const height = Math.max(96, LIST_TOP + ready.length * CARD_H + 18);
+    const height = Math.max(96, LIST_TOP + parcels.length * CARD_H + 18);
     nodes.push(...refreshButton(height - 26));
     return { height, nodes };
 }
@@ -401,41 +370,17 @@ function toPinned(parcels) {
     return { canvas: { width: 126, nodes, fit_width: true } };
 }
 
-function summarize(parcels, filled) {
-    const fresh = parcels.filter(p => !p.invalid && !p.missing && !p.notFound && !p.stale);
-    // 本轮暂无有效轨迹（查无结果 / 演示占位 / 暂时失败无缓存）的包裹，单独计入「暂不可用」，
-    // 避免全部签收的汇总掩盖掉配置了但没取到的包裹。
-    const unavailable = parcels.filter(p => !p.invalid && (p.missing || p.notFound)).length;
-    // 仅有上一次记录、本轮无有效轨迹的包裹，单独计入「仅有上次纪录」，不计为本轮查询结果。
-    const lastOnly = parcels.filter(p => p.stale).length;
-
-    if (!parcels.length) {
-        return { state: "idle", label: "快递跟踪", summary: "填写运单号" };
+function summarize(parcels) {
+    const counts = {};
+    for (const p of parcels) {
+        const key = p.invalid ? "单号错误" : p.missing || p.notFound ? "暂不可用" : p.stale ? "上次记录"
+            : ["0", "1", "5", "7", "10", "11", "12"].includes(p.state) ? "在途" : p.label;
+        counts[key] = (counts[key] || 0) + 1;
     }
-    // 已填单号但本轮暂无有效轨迹：仅有上次记录时提示上次记录，否则提示暂无物流信息。
-    if (!fresh.length) {
-        if (lastOnly > 0) {
-            return { state: "idle", label: "快递跟踪", summary: `${lastOnly} 件仅有上次纪录` };
-        }
-        return { state: "idle", label: "快递跟踪", summary: "暂无物流信息" };
-    }
-
-    const signed = fresh.filter(p => p.state === "3" || p.state === "12").length;
-    // 退签 / 拒签不属于在途，不计入在途数量。
-    const rejected = fresh.filter(p => p.state === "4" || p.state === "14").length;
-    const doing = fresh.length - signed - rejected;
-
-    const parts = [];
-    if (doing > 0) parts.push(`${doing} 件在途`);
-    if (signed > 0) parts.push(`${signed} 件已签收`);
-    if (unavailable > 0) parts.push(`${unavailable} 件暂不可用`);
-    if (lastOnly > 0) parts.push(`${lastOnly} 件仅有上次纪录`);
-    if (parts.length === 0) parts.push(`${doing} 件在途 · ${signed} 件已签收`);
-
-    if (signed === fresh.length && unavailable === 0 && lastOnly === 0) {
-        return { state: "succeeded", label: "快递跟踪", summary: `${signed} 件已签收` };
-    }
-    return { state: "running", label: "快递跟踪", summary: parts.join(" · ") };
+    const summary = Object.keys(counts).map(key => `${counts[key]} 件${key}`).join(" · ");
+    const current = parcels.some(p => !p.invalid && !p.missing && !p.notFound && !p.stale);
+    const state = !current ? "idle" : counts["已签收"] === parcels.length ? "succeeded" : "running";
+    return { state, label: "快递跟踪", summary };
 }
 
 function refresh(input) {
@@ -456,7 +401,7 @@ function refresh(input) {
     }
 
     const view = { parcels, mode };
-    const status = summarize(parcels, filled);
+    const status = summarize(parcels);
     if (mode === "empty") {
         status.state = "idle";
         status.label = "快递跟踪";
